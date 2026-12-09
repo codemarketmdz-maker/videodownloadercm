@@ -71,7 +71,7 @@ class MainActivity : Activity() {
         linkInput = EditText(this).apply {
             hint = "https://..."
             textSize = 15f
-            singleLine = true
+            setSingleLine(true)
             setPadding(dp(14), dp(13), dp(14), dp(13))
             setTextColor(0xFF0F172A.toInt())
             setHintTextColor(0xFF94A3B8.toInt())
