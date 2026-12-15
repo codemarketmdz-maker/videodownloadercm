@@ -2,6 +2,9 @@ package com.codemarket.videodownloader
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.app.DownloadManager
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -157,6 +160,11 @@ class MainActivity : Activity() {
         content.addView(label("Descargá solo videos propios o que tengas permiso para guardar. No funciona con contenido privado ni protegido.", 12f, 0xFF64748B))
 
         content.addView(space(22))
+        val donate = actionButton("💙 Donar", primary = true)
+        content.addView(donate, matchWidth())
+        donate.setOnClickListener { showDonation() }
+
+        content.addView(space(22))
         content.addView(label("Creado por CodeMarket", 14f, 0xFF0F172A).apply {
             typeface = Typeface.DEFAULT_BOLD
             gravity = android.view.Gravity.CENTER
@@ -182,6 +190,35 @@ class MainActivity : Activity() {
         setContentView(page)
     }
 
+    private fun showDonation() {
+        val alias = "codemarket.mdz"
+        AlertDialog.Builder(this)
+            .setTitle("💙 Ayudanos a seguir creando")
+            .setMessage(
+                "Detrás de esta app hay muchas horas de trabajo, mates y ganas de hacer cosas útiles para vos.\n\n" +
+                "Si te sirvió, tu aporte nos ayuda a seguir haciendo apps y a mejorar las que ya usás. " +
+                "Cualquier monto suma, y si solo la compartís también nos das una mano enorme.\n\n" +
+                "¡Gracias por estar del otro lado!\n\nAlias: $alias"
+            )
+            .setPositiveButton("Copiar alias") { _, _ ->
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Alias", alias))
+                toast("Alias copiado. Pegalo en tu banco o billetera.")
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    /* Los enlaces de X terminados en /video/1 fallan junto con --no-playlist
+       ("Video #1 is unavailable"), así que se usa el enlace del posteo */
+    private fun cleanUrl(url: String): String {
+        val match = Regex("^(https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/[^?#]*?/status/\\d+)(?:/(?:video|photo)/(\\d+))?")
+            .find(url) ?: return url
+        val index = match.groupValues[2]
+        // Si pidieron el segundo video o más, se respeta el enlace original
+        return if (index.isEmpty() || index == "1") match.groupValues[1] else url
+    }
+
     private fun search() {
         val url = currentUrl() ?: run {
             showResult("Pegá un enlace que comience con https://")
@@ -192,7 +229,7 @@ class MainActivity : Activity() {
             try {
                 prepareEngine()
                 status("Buscando el video…")
-                val request = YoutubeDLRequest(url).apply {
+                val request = YoutubeDLRequest(cleanUrl(url)).apply {
                     addOption("--no-playlist")
                     addOption("--playlist-items", "1")
                 }
@@ -260,7 +297,7 @@ class MainActivity : Activity() {
                 val dir = downloadFolder()
                 dir.mkdirs()
                 val start = System.currentTimeMillis() - 2000
-                val request = YoutubeDLRequest(url).apply {
+                val request = YoutubeDLRequest(cleanUrl(url)).apply {
                     addOption("--no-playlist")
                     addOption("--playlist-items", "1")
                     addOption("--no-mtime")
