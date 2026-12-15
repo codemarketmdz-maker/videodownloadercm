@@ -55,6 +55,7 @@ class MainActivity : Activity() {
     private var engineReady = false
 
     private var foundUrl: String? = null
+    private var foundApi: String? = null // vía alternativa de X que encontró el video
     private var videoHeights: List<Int> = emptyList()
 
     private val mp4Id = View.generateViewId()
@@ -229,14 +230,22 @@ class MainActivity : Activity() {
             try {
                 prepareEngine()
                 status("Buscando el video…")
-                val request = YoutubeDLRequest(cleanUrl(url)).apply {
-                    addOption("--no-playlist")
-                    addOption("--playlist-items", "1")
+                var usedApi: String? = null
+                val info: VideoInfo = try {
+                    fetchInfo(url, null)
+                } catch (first: Exception) {
+                    if (!isX(url)) throw first
+                    status("Probando otra forma de leer el video de X…")
+                    try {
+                        fetchInfo(url, "syndication").also { usedApi = "syndication" }
+                    } catch (_: Exception) {
+                        throw first
+                    }
                 }
-                val info: VideoInfo = YoutubeDL.getInstance().getInfo(request)
                 val image = loadImage(info.thumbnail)
                 runOnUiThread {
                     foundUrl = url
+                    foundApi = usedApi
                     // La "calidad" es el lado más corto, así los videos verticales quedan bien nombrados
                     videoHeights = info.formats.orEmpty()
                         .filter { it.vcodec != "none" && it.width > 0 && it.height > 0 }
@@ -257,6 +266,20 @@ class MainActivity : Activity() {
                 runOnUiThread { setBusy(false) }
             }
         }
+    }
+
+    private fun fetchInfo(url: String, api: String?): VideoInfo {
+        val request = YoutubeDLRequest(cleanUrl(url)).apply {
+            addOption("--no-playlist")
+            addOption("--playlist-items", "1")
+            if (api != null) addOption("--extractor-args", "twitter:api=$api")
+        }
+        return YoutubeDL.getInstance().getInfo(request)
+    }
+
+    private fun isX(url: String): Boolean {
+        val host = Uri.parse(url).host?.lowercase()?.removePrefix("www.")?.removePrefix("mobile.")
+        return host == "x.com" || host == "twitter.com"
     }
 
     private fun loadImage(address: String?) = try {
@@ -285,6 +308,7 @@ class MainActivity : Activity() {
             return
         }
         val url = foundUrl ?: return
+        val api = foundApi
         val format = formatGroup.checkedRadioButtonId
         val quality = qualitySpinner.selectedItem?.toString() ?: return
         val number = quality.takeWhile { it.isDigit() }
@@ -301,6 +325,7 @@ class MainActivity : Activity() {
                     addOption("--no-playlist")
                     addOption("--playlist-items", "1")
                     addOption("--no-mtime")
+                    if (api != null) addOption("--extractor-args", "twitter:api=$api")
                     // La calidad va en el nombre para poder bajar el mismo video en varias
                     val suffix = if (format == mp4Id) "%(height)sp" else number.ifEmpty { "audio" }
                     addOption("-o", dir.absolutePath + "/%(title).60B [%(id)s] $suffix.%(ext)s")
@@ -357,7 +382,7 @@ class MainActivity : Activity() {
         FFmpeg.getInstance().init(applicationContext)
         try {
             status("Actualizando el motor de descarga…")
-            YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
+            YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.NIGHTLY)
             engineReady = true
         } catch (_: Exception) {
             // Sin actualización se usa la versión incluida y se reintenta la próxima vez
@@ -375,7 +400,8 @@ class MainActivity : Activity() {
             else -> "No se pudo completar."
         }
         val detail = error.lines().lastOrNull { it.startsWith("ERROR") } ?: error.take(300)
-        return "$reason\n\nDetalle: $detail"
+        val engine = try { YoutubeDL.getInstance().version(applicationContext) } catch (_: Exception) { null }
+        return "$reason\n\nDetalle: $detail\n\nMotor: ${engine ?: "sin actualizar"}"
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
