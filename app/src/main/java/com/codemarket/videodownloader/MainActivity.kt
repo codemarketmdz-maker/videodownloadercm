@@ -1,37 +1,62 @@
 package com.codemarket.videodownloader
 
 import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
+import android.app.Activity
+import android.app.DownloadManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.view.Gravity
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
-import android.media.MediaScannerConnection
-import android.view.WindowManager
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import com.yausername.youtubedl_android.mapper.VideoInfo
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
-import android.app.Activity
 
 class MainActivity : Activity() {
     private lateinit var linkInput: EditText
     private lateinit var resultText: TextView
+    private lateinit var searchButton: Button
+    private lateinit var clearButton: Button
     private lateinit var downloadButton: Button
+    private lateinit var preview: LinearLayout
+    private lateinit var thumbnail: ImageView
+    private lateinit var videoTitle: TextView
+    private lateinit var formatGroup: RadioGroup
+    private lateinit var qualitySpinner: Spinner
     private val worker = Executors.newSingleThreadExecutor()
     private var engineReady = false
+
+    private var foundUrl: String? = null
+    private var videoHeights: List<Int> = emptyList()
+
+    private val mp4Id = View.generateViewId()
+    private val mp3Id = View.generateViewId()
+    private val m4aId = View.generateViewId()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,30 +71,13 @@ class MainActivity : Activity() {
             setBackgroundColor(0xFFF8FAFC.toInt())
             isFillViewport = true
         }
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(28), dp(22), dp(28))
-        }
+        val content = column().apply { setPadding(dp(22), dp(28), dp(22), dp(28)) }
         page.addView(content)
 
-        val brand = TextView(this).apply {
-            text = "CODEMARKET  /  ANDROID"
-            textSize = 11f
-            setTextColor(0xFF64748B.toInt())
-            letterSpacing = 0.12f
-        }
-        content.addView(brand)
+        content.addView(label("CODEMARKET  /  ANDROID", 11f, 0xFF64748B))
         content.addView(space(14))
-        content.addView(TextView(this).apply {
-            text = "Video Downloader"
-            textSize = 29f
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            setTextColor(0xFF0F172A.toInt())
-        })
-        content.addView(TextView(this).apply {
-            text = "Pegá el enlace de un video público y descargalo."
-            textSize = 15f
-            setTextColor(0xFF64748B.toInt())
+        content.addView(label("Video Downloader", 29f, 0xFF0F172A).apply { typeface = Typeface.DEFAULT_BOLD })
+        content.addView(label("Pegá el enlace de un video público y descargalo.", 15f, 0xFF64748B).apply {
             setPadding(0, dp(8), 0, dp(22))
         })
 
@@ -84,44 +92,154 @@ class MainActivity : Activity() {
             setBackgroundColor(0xFFFFFFFF.toInt())
         }
         content.addView(linkInput, matchWidth())
-        content.addView(space(12))
+        content.addView(space(10))
 
-        downloadButton = actionButton("Descargar video", primary = true)
-        content.addView(downloadButton, matchWidth())
+        clearButton = actionButton("Borrar enlace", primary = false)
+        content.addView(clearButton, matchWidth())
+        clearButton.setOnClickListener {
+            linkInput.setText("")
+            showResult("Listo para pegar un enlace.")
+        }
+        content.addView(space(10))
+
+        searchButton = actionButton("Buscar video", primary = true)
+        content.addView(searchButton, matchWidth())
+        searchButton.setOnClickListener { search() }
+
+        // Vista previa y opciones: aparecen recién cuando se encontró el video
+        preview = column().apply { visibility = View.GONE }
+        preview.addView(space(20))
+        thumbnail = ImageView(this).apply {
+            adjustViewBounds = true
+            maxHeight = dp(260)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(0xFFE2E8F0.toInt())
+            minimumHeight = dp(120)
+        }
+        preview.addView(thumbnail, matchWidth())
+        videoTitle = label("", 14f, 0xFF0F172A).apply { setPadding(0, dp(10), 0, dp(16)) }
+        preview.addView(videoTitle)
+
+        sectionLabel(preview, "FORMATO")
+        formatGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        listOf(mp4Id to "Video MP4", mp3Id to "Solo audio MP3", m4aId to "Solo audio M4A").forEach { (option, name) ->
+            formatGroup.addView(RadioButton(this).apply { id = option; text = name })
+        }
+        formatGroup.check(mp4Id)
+        formatGroup.setOnCheckedChangeListener { _, _ -> fillQualities() }
+        preview.addView(formatGroup)
+        preview.addView(space(12))
+
+        sectionLabel(preview, "CALIDAD")
+        qualitySpinner = Spinner(this)
+        preview.addView(qualitySpinner, matchWidth())
+        preview.addView(space(12))
+
+        downloadButton = actionButton("Descargar", primary = true)
+        preview.addView(downloadButton, matchWidth())
         downloadButton.setOnClickListener { download() }
+        content.addView(preview, matchWidth())
 
-        content.addView(space(22))
+        content.addView(space(20))
         sectionLabel(content, "ESTADO")
-        resultText = TextView(this).apply {
-            text = "Listo para pegar un enlace."
-            textSize = 14f
-            setTextColor(0xFF475569.toInt())
+        resultText = label("Listo para pegar un enlace.", 14f, 0xFF475569).apply {
             setPadding(dp(15), dp(15), dp(15), dp(15))
             setBackgroundColor(0xFFFFFFFF.toInt())
         }
         content.addView(resultText, matchWidth())
-
         content.addView(space(10))
-        val open = actionButton("Abrir plataforma", primary = false)
-        content.addView(open, matchWidth())
-        open.setOnClickListener { openPlatform() }
 
-        content.addView(space(26))
-        sectionLabel(content, "PLATAFORMAS")
-        content.addView(TextView(this).apply {
-            text = "YouTube  ·  Instagram  ·  Facebook  ·  TikTok  ·  X"
-            textSize = 13f
-            setTextColor(0xFF475569.toInt())
-            setPadding(0, dp(8), 0, dp(8))
-        })
-        content.addView(space(16))
-        content.addView(TextView(this).apply {
-            text = "Descargá solo videos propios o que tengas permiso para guardar. No funciona con contenido privado ni protegido."
-            textSize = 12f
-            setTextColor(0xFF64748B.toInt())
-            setPadding(0, dp(14), 0, dp(14))
+        val folder = actionButton("Abrir carpeta de descargas", primary = false)
+        content.addView(folder, matchWidth())
+        folder.setOnClickListener { openFolder() }
+
+        content.addView(space(22))
+        content.addView(label("Descargá solo videos propios o que tengas permiso para guardar. No funciona con contenido privado ni protegido.", 12f, 0xFF64748B))
+
+        content.addView(space(22))
+        content.addView(label("Creado por CodeMarket", 14f, 0xFF0F172A).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = android.view.Gravity.CENTER
+        }, matchWidth())
+        content.addView(space(8))
+        val whatsapp = actionButton("WhatsApp 2615117220", primary = false)
+        whatsapp.setBackgroundColor(0xFF15803D.toInt())
+        whatsapp.setTextColor(0xFFFFFFFF.toInt())
+        content.addView(whatsapp, matchWidth())
+        // 54 9 = prefijo de celulares argentinos para WhatsApp
+        whatsapp.setOnClickListener { openLink("https://wa.me/5492615117220") }
+
+        // Si cambia el enlace, la vista previa anterior ya no corresponde
+        linkInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                foundUrl = null
+                preview.visibility = View.GONE
+                thumbnail.setImageDrawable(null)
+            }
         })
         setContentView(page)
+    }
+
+    private fun search() {
+        val url = currentUrl() ?: run {
+            showResult("Pegá un enlace que comience con https://")
+            return
+        }
+        setBusy(true)
+        worker.execute {
+            try {
+                prepareEngine()
+                status("Buscando el video…")
+                val request = YoutubeDLRequest(url).apply {
+                    addOption("--no-playlist")
+                    addOption("--playlist-items", "1")
+                }
+                val info: VideoInfo = YoutubeDL.getInstance().getInfo(request)
+                val image = loadImage(info.thumbnail)
+                runOnUiThread {
+                    foundUrl = url
+                    // La "calidad" es el lado más corto, así los videos verticales quedan bien nombrados
+                    videoHeights = info.formats.orEmpty()
+                        .filter { it.vcodec != "none" && it.width > 0 && it.height > 0 }
+                        .map { minOf(it.width, it.height) }
+                        .filter { it >= 144 }
+                        .distinct()
+                        .sortedDescending()
+                    thumbnail.setImageBitmap(image)
+                    val time = if (info.duration > 0) "  (%d:%02d)".format(info.duration / 60, info.duration % 60) else ""
+                    videoTitle.text = (info.title ?: "Video") + time
+                    fillQualities()
+                    preview.visibility = View.VISIBLE
+                    showResult("Elegí formato y calidad, y tocá Descargar.")
+                }
+            } catch (e: Throwable) {
+                status(explain(e.message ?: ""))
+            } finally {
+                runOnUiThread { setBusy(false) }
+            }
+        }
+    }
+
+    private fun loadImage(address: String?) = try {
+        val connection = URL(address!!.replaceFirst("http://", "https://")).openConnection() as HttpURLConnection
+        connection.connectTimeout = 10000
+        connection.readTimeout = 10000
+        connection.inputStream.use { BitmapFactory.decodeStream(it) }
+    } catch (_: Exception) {
+        null // sin miniatura igual se puede descargar
+    }
+
+    private fun fillQualities() {
+        val options = if (formatGroup.checkedRadioButtonId == mp4Id) {
+            listOf("La mejor disponible") + videoHeights.map { "${it}p" }
+        } else if (formatGroup.checkedRadioButtonId == mp3Id) {
+            listOf("320 kbps", "192 kbps", "128 kbps")
+        } else {
+            listOf("Original")
+        }
+        qualitySpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, options)
     }
 
     private fun download() {
@@ -129,26 +247,41 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 410)
             return
         }
-        val url = currentUrl() ?: run {
-            showResult("Pegá un enlace que comience con https://")
-            return
-        }
-        downloadButton.isEnabled = false
+        val url = foundUrl ?: return
+        val format = formatGroup.checkedRadioButtonId
+        val quality = qualitySpinner.selectedItem?.toString() ?: return
+        val number = quality.takeWhile { it.isDigit() }
+        setBusy(true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         worker.execute {
             try {
                 prepareEngine()
-                status("Buscando el video…")
-                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "CodeMarket")
+                status("Descargando…")
+                val dir = downloadFolder()
                 dir.mkdirs()
                 val start = System.currentTimeMillis() - 2000
                 val request = YoutubeDLRequest(url).apply {
                     addOption("--no-playlist")
+                    addOption("--playlist-items", "1")
                     addOption("--no-mtime")
-                    // Prefiere MP4 (H.264 + AAC) hasta 1080p, que reproduce cualquier celular
-                    addOption("-S", "vcodec:h264,res:1080,acodec:aac")
-                    addOption("--merge-output-format", "mp4")
-                    addOption("-o", dir.absolutePath + "/%(title).60B [%(id)s].%(ext)s")
+                    // La calidad va en el nombre para poder bajar el mismo video en varias
+                    val suffix = if (format == mp4Id) "%(height)sp" else number.ifEmpty { "audio" }
+                    addOption("-o", dir.absolutePath + "/%(title).60B [%(id)s] $suffix.%(ext)s")
+                    if (format == mp4Id) {
+                        val res = if (number.isEmpty()) "res" else "res:$number"
+                        addOption("-S", "$res,vcodec:h264,acodec:aac")
+                        addOption("--merge-output-format", "mp4")
+                        addOption("--remux-video", "mp4")
+                    } else {
+                        addOption("-f", "ba[ext=m4a]/ba/b")
+                        addOption("-x")
+                        if (format == mp3Id) {
+                            addOption("--audio-format", "mp3")
+                            addOption("--audio-quality", "${number}K")
+                        } else {
+                            addOption("--audio-format", "m4a")
+                        }
+                    }
                 }
                 YoutubeDL.getInstance().execute(request, "descarga") { progress, _, _ ->
                     if (progress > 0) status("Descargando… ${progress.toInt()} %")
@@ -156,19 +289,27 @@ class MainActivity : Activity() {
                 val files = dir.listFiles()?.filter { it.isFile && it.lastModified() >= start }.orEmpty()
                 if (files.isNotEmpty()) {
                     MediaScannerConnection.scanFile(applicationContext, files.map { it.absolutePath }.toTypedArray(), null, null)
-                    status("Listo. Guardado en Descargas/CodeMarket.")
+                    status("Listo. Guardado en Descargas/CodeMarket:\n" + files.joinToString("\n") { it.name })
                 } else {
-                    status("Ese video ya estaba en Descargas/CodeMarket.")
+                    status("Ese archivo ya estaba en Descargas/CodeMarket.")
                 }
             } catch (e: Throwable) {
                 status(explain(e.message ?: ""))
             } finally {
                 runOnUiThread {
-                    downloadButton.isEnabled = true
+                    setBusy(false)
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
             }
         }
+    }
+
+    private fun setBusy(busy: Boolean) {
+        listOf(searchButton, downloadButton, clearButton).forEach {
+            it.isEnabled = !busy
+            it.alpha = if (busy) 0.5f else 1f
+        }
+        linkInput.isEnabled = !busy
     }
 
     /* La primera vez descomprime el motor y busca la última versión de yt-dlp (las redes cambian seguido) */
@@ -182,7 +323,7 @@ class MainActivity : Activity() {
             YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
             engineReady = true
         } catch (_: Exception) {
-            // Sin actualización se usa la versión incluida y se reintenta en la próxima descarga
+            // Sin actualización se usa la versión incluida y se reintenta la próxima vez
         }
     }
 
@@ -194,7 +335,7 @@ class MainActivity : Activity() {
             "unsupported url" in low -> "Ese enlace no tiene un video compatible."
             "no video" in low -> "Esa publicación no tiene video."
             "unable to download" in low || "resolve" in low -> "No se pudo conectar. Revisá tu conexión y probá de nuevo."
-            else -> "No se pudo descargar."
+            else -> "No se pudo completar."
         }
         val detail = error.lines().lastOrNull { it.startsWith("ERROR") } ?: error.take(300)
         return "$reason\n\nDetalle: $detail"
@@ -208,13 +349,27 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openPlatform() {
-        val url = currentUrl() ?: run {
-            toast("Ingresá un enlace válido primero.")
-            return
-        }
+    private fun downloadFolder() =
+        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "CodeMarket")
+
+    /* Android no tiene una forma única de abrir una carpeta: se prueba la carpeta y, si no, Descargas */
+    private fun openFolder() {
+        downloadFolder().mkdirs()
+        val folder = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2FCodeMarket")
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(folder, "vnd.android.document/directory"))
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+            } catch (_: Exception) {
+                toast("Abrí tu app de Archivos y entrá en Descargas/CodeMarket.")
+            }
+        }
+    }
+
+    private fun openLink(address: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)))
         } catch (_: Exception) {
             toast("No se encontró una aplicación para abrir este enlace.")
         }
@@ -223,34 +378,32 @@ class MainActivity : Activity() {
     /* Toma el primer enlace aunque se pegue junto con otro texto */
     private fun currentUrl(): String? {
         val found = Regex("https?://\\S+").find(linkInput.text.toString())?.value ?: return null
-        return parseHttpUri(found)?.toString()
-    }
-
-    private fun parseHttpUri(value: String): Uri? {
-        if (value.isBlank()) return null
-        return try {
-            val uri = Uri.parse(value)
-            if ((uri.scheme == "https" || uri.scheme == "http") && !uri.host.isNullOrBlank()) uri else null
-        } catch (_: Exception) { null }
+        val uri = Uri.parse(found)
+        return if (uri.host.isNullOrBlank()) null else found
     }
 
     private fun showResult(message: String) { resultText.text = message }
     private fun status(message: String) = runOnUiThread { showResult(message) }
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
-    private fun sectionLabel(parent: LinearLayout, label: String) {
-        parent.addView(TextView(this).apply {
-            text = label
-            textSize = 11f
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun label(value: String, size: Float, color: Long) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color.toInt())
+    }
+
+    private fun sectionLabel(parent: LinearLayout, value: String) {
+        parent.addView(label(value, 11f, 0xFF64748B).apply {
             letterSpacing = 0.08f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFF64748B.toInt())
             setPadding(0, 0, 0, dp(9))
         })
     }
 
-    private fun actionButton(label: String, primary: Boolean): Button = Button(this).apply {
-        text = label
+    private fun actionButton(value: String, primary: Boolean): Button = Button(this).apply {
+        text = value
         isAllCaps = false
         textSize = 14f
         minHeight = dp(48)

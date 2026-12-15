@@ -6,6 +6,7 @@
         android:allowBackup="true"
         android:extractNativeLibs="true"
         android:requestLegacyExternalStorage="true"
+        android:icon="@mipmap/ic_launcher"
         android:label="Video Downloader CodeMarket"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
