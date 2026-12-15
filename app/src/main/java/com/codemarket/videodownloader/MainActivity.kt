@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private lateinit var resultText: TextView
     private lateinit var searchButton: Button
     private lateinit var clearButton: Button
+    private lateinit var pasteButton: Button
     private lateinit var downloadButton: Button
     private lateinit var preview: LinearLayout
     private lateinit var thumbnail: ImageView
@@ -98,8 +99,13 @@ class MainActivity : Activity() {
         content.addView(linkInput, matchWidth())
         content.addView(space(10))
 
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        pasteButton = actionButton("Pegar", primary = false)
         clearButton = actionButton("Borrar enlace", primary = false)
-        content.addView(clearButton, matchWidth())
+        row.addView(pasteButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(5) })
+        row.addView(clearButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(5) })
+        content.addView(row, matchWidth())
+        pasteButton.setOnClickListener { pasteLink() }
         clearButton.setOnClickListener {
             linkInput.setText("")
             showResult("Listo para pegar un enlace.")
@@ -191,6 +197,17 @@ class MainActivity : Activity() {
         setContentView(page)
     }
 
+    private fun pasteLink() {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
+        if (text.isNullOrEmpty()) {
+            toast("No hay nada copiado.")
+        } else {
+            linkInput.setText(text)
+            linkInput.setSelection(0)
+        }
+    }
+
     private fun showDonation() {
         val alias = "codemarket.mdz"
         AlertDialog.Builder(this)
@@ -231,17 +248,20 @@ class MainActivity : Activity() {
                 prepareEngine()
                 status("Buscando el video…")
                 var usedApi: String? = null
-                val info: VideoInfo = try {
-                    fetchInfo(url, null)
-                } catch (first: Exception) {
-                    if (!isX(url)) throw first
-                    status("Probando otra forma de leer el video de X…")
+                var firstError: Exception? = null
+                var found: VideoInfo? = null
+                // En X se prueban varias formas de leer la publicación
+                for (api in if (isX(url)) listOf(null, "syndication", "legacy") else listOf(null)) {
                     try {
-                        fetchInfo(url, "syndication").also { usedApi = "syndication" }
-                    } catch (_: Exception) {
-                        throw first
+                        if (api != null) status("Probando otra forma de leer el video de X…")
+                        found = fetchInfo(url, api)
+                        usedApi = api
+                        break
+                    } catch (e: Exception) {
+                        if (firstError == null) firstError = e
                     }
                 }
+                val info: VideoInfo = found ?: throw firstError!!
                 val image = loadImage(info.thumbnail)
                 runOnUiThread {
                     foundUrl = url
@@ -367,7 +387,7 @@ class MainActivity : Activity() {
     }
 
     private fun setBusy(busy: Boolean) {
-        listOf(searchButton, downloadButton, clearButton).forEach {
+        listOf(searchButton, downloadButton, clearButton, pasteButton).forEach {
             it.isEnabled = !busy
             it.alpha = if (busy) 0.5f else 1f
         }
