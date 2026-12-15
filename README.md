@@ -1,14 +1,11 @@
 # Video Downloader CodeMarket
 
-Aplicación Android nativa, minimalista y en español. Esta primera versión reconoce enlaces de YouTube, Instagram, Facebook, TikTok y X, permite abrirlos en la aplicación/navegador correspondiente y descarga enlaces HTTP(S) directos a archivos multimedia compatibles.
+Aplicación Android en español que descarga videos públicos con yt-dlp (librería youtubedl-android, licencia GPL-3.0). Guarda en Descargas/CodeMarket.
 
-## Alcance y uso responsable
+## Uso responsable
 
-- La descarga integrada admite URL directas cuyo path termine en `.mp4`, `.webm`, `.mp3`, `.m4a` o `.mov`.
-- Los enlaces a publicaciones de redes sociales no son archivos directos. La app los identifica y permite abrir la plataforma para usar sus funciones oficiales cuando estén disponibles.
-- No extrae streams privados, no elude DRM, autenticación, paywalls ni controles de acceso.
-- El usuario es responsable de contar con los derechos y permisos necesarios para descargar y conservar cada archivo.
-- No se incluye extracción/conversión de audio ni integración con APIs privadas de redes sociales.
+- Descargá solo contenido propio o con permiso. Las condiciones de YouTube y otras plataformas restringen las descargas.
+- No funciona con contenido privado, protegido con DRM o que pida iniciar sesión.
 
 ## Requisitos
 

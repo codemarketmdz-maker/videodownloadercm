@@ -1,10 +1,8 @@
 package com.codemarket.videodownloader
 
 import android.Manifest
-import android.app.DownloadManager
 import android.content.pm.PackageManager
 import android.os.Build
-import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
@@ -19,13 +17,21 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.media.MediaScannerConnection
+import android.view.WindowManager
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import java.io.File
+import java.util.concurrent.Executors
 import android.app.Activity
 
 class MainActivity : Activity() {
     private lateinit var linkInput: EditText
     private lateinit var resultText: TextView
-    private var detectedPlatform: String = "Enlace no analizado"
-    private var lastPlatformUrl: String? = null
+    private lateinit var downloadButton: Button
+    private val worker = Executors.newSingleThreadExecutor()
+    private var engineReady = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,7 +67,7 @@ class MainActivity : Activity() {
             setTextColor(0xFF0F172A.toInt())
         })
         content.addView(TextView(this).apply {
-            text = "Pegá un enlace y comprobá si existe una descarga directa autorizada."
+            text = "Pegá el enlace de un video público y descargalo."
             textSize = 15f
             setTextColor(0xFF64748B.toInt())
             setPadding(0, dp(8), 0, dp(22))
@@ -80,25 +86,20 @@ class MainActivity : Activity() {
         content.addView(linkInput, matchWidth())
         content.addView(space(12))
 
-        val analyze = actionButton("Analizar enlace", primary = true)
-        content.addView(analyze, matchWidth())
-        analyze.setOnClickListener { analyzeLink() }
+        downloadButton = actionButton("Descargar video", primary = true)
+        content.addView(downloadButton, matchWidth())
+        downloadButton.setOnClickListener { download() }
 
         content.addView(space(22))
-        sectionLabel(content, "RESULTADO")
+        sectionLabel(content, "ESTADO")
         resultText = TextView(this).apply {
-            text = "Todavía no analizaste ningún enlace."
+            text = "Listo para pegar un enlace."
             textSize = 14f
             setTextColor(0xFF475569.toInt())
             setPadding(dp(15), dp(15), dp(15), dp(15))
             setBackgroundColor(0xFFFFFFFF.toInt())
         }
         content.addView(resultText, matchWidth())
-        content.addView(space(12))
-
-        val download = actionButton("Descargar archivo directo", primary = true)
-        content.addView(download, matchWidth())
-        download.setOnClickListener { downloadDirectFile() }
 
         content.addView(space(10))
         val open = actionButton("Abrir plataforma", primary = false)
@@ -106,7 +107,7 @@ class MainActivity : Activity() {
         open.setOnClickListener { openPlatform() }
 
         content.addView(space(26))
-        sectionLabel(content, "PLATAFORMAS RECONOCIDAS")
+        sectionLabel(content, "PLATAFORMAS")
         content.addView(TextView(this).apply {
             text = "YouTube  ·  Instagram  ·  Facebook  ·  TikTok  ·  X"
             textSize = 13f
@@ -115,7 +116,7 @@ class MainActivity : Activity() {
         })
         content.addView(space(16))
         content.addView(TextView(this).apply {
-            text = "Las publicaciones de redes sociales se abren en su plataforma. La descarga integrada acepta enlaces directos a archivos multimedia que tengas derecho a guardar. No elimina DRM ni evita restricciones de acceso."
+            text = "Descargá solo videos propios o que tengas permiso para guardar. No funciona con contenido privado ni protegido."
             textSize = 12f
             setTextColor(0xFF64748B.toInt())
             setPadding(0, dp(14), 0, dp(14))
@@ -123,86 +124,106 @@ class MainActivity : Activity() {
         setContentView(page)
     }
 
-    private fun analyzeLink() {
-        val raw = linkInput.text.toString().trim()
-        val uri = parseHttpUri(raw)
-        if (uri == null) {
-            showResult("Ingresá un enlace válido que comience con https:// o http://.")
-            return
-        }
-        val host = (uri.host ?: "").lowercase().removePrefix("www.")
-        detectedPlatform = when {
-            host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" -> "YouTube"
-            host == "instagram.com" || host.endsWith(".instagram.com") -> "Instagram"
-            host == "facebook.com" || host.endsWith(".facebook.com") || host == "fb.watch" -> "Facebook"
-            host == "tiktok.com" || host.endsWith(".tiktok.com") -> "TikTok"
-            host == "x.com" || host.endsWith(".x.com") || host == "twitter.com" || host.endsWith(".twitter.com") -> "X"
-            else -> "Enlace web / archivo directo"
-        }
-        lastPlatformUrl = uri.toString()
-        val direct = isSupportedDirectMedia(uri)
-        val message = if (direct) {
-            "Tipo detectado: $detectedPlatform\n\nParece ser un enlace directo a un archivo multimedia compatible. Podés iniciar la descarga si tenés autorización para guardarlo."
-        } else if (detectedPlatform != "Enlace web / archivo directo") {
-            "Plataforma detectada: $detectedPlatform\n\nEste es un enlace a una publicación, no un archivo descargable directo. Abrí la plataforma y usá sus opciones oficiales de descarga o guardado cuando estén disponibles."
-        } else {
-            "Enlace web detectado. Para descargar desde esta app, pegá la URL directa de un archivo .mp4, .webm, .mp3, .m4a o .mov."
-        }
-        showResult(message)
-    }
-
-    private fun downloadDirectFile() {
-        if (Build.VERSION.SDK_INT <= 28 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+    private fun download() {
+        if (Build.VERSION.SDK_INT <= 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 410)
             return
         }
-        val uri = parseHttpUri(linkInput.text.toString().trim())
-        if (uri == null) {
-            toast("Primero ingresá y analizá un enlace válido.")
+        val url = currentUrl() ?: run {
+            showResult("Pegá un enlace que comience con https://")
             return
         }
-        if (!isSupportedDirectMedia(uri)) {
-            toast("No es un enlace directo compatible. Usá la descarga oficial de la plataforma.")
-            return
-        }
-        try {
-            val fileName = (uri.lastPathSegment ?: "archivo_multimedia").substringAfterLast('/')
-                .replace(Regex("[^A-Za-z0-9._-]"), "_")
-                .ifBlank { "archivo_multimedia" }
-            val request = DownloadManager.Request(uri).apply {
-                setTitle(fileName)
-                setDescription("Video Downloader CodeMarket")
-                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setAllowedOverMetered(true)
-                setAllowedOverRoaming(false)
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+        downloadButton.isEnabled = false
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        worker.execute {
+            try {
+                prepareEngine()
+                status("Buscando el video…")
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "CodeMarket")
+                dir.mkdirs()
+                val start = System.currentTimeMillis() - 2000
+                val request = YoutubeDLRequest(url).apply {
+                    addOption("--no-playlist")
+                    addOption("--no-mtime")
+                    // Prefiere MP4 (H.264 + AAC) hasta 1080p, que reproduce cualquier celular
+                    addOption("-S", "vcodec:h264,res:1080,acodec:aac")
+                    addOption("--merge-output-format", "mp4")
+                    addOption("-o", dir.absolutePath + "/%(title).60B [%(id)s].%(ext)s")
+                }
+                YoutubeDL.getInstance().execute(request, "descarga") { progress, _, _ ->
+                    if (progress > 0) status("Descargando… ${progress.toInt()} %")
+                }
+                val files = dir.listFiles()?.filter { it.isFile && it.lastModified() >= start }.orEmpty()
+                if (files.isNotEmpty()) {
+                    MediaScannerConnection.scanFile(applicationContext, files.map { it.absolutePath }.toTypedArray(), null, null)
+                    status("Listo. Guardado en Descargas/CodeMarket.")
+                } else {
+                    status("Ese video ya estaba en Descargas/CodeMarket.")
+                }
+            } catch (e: Throwable) {
+                status(explain(e.message ?: ""))
+            } finally {
+                runOnUiThread {
+                    downloadButton.isEnabled = true
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
             }
-            val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            manager.enqueue(request)
-            toast("Descarga iniciada. Revisá la notificación de Android.")
-        } catch (e: Exception) {
-            toast("No se pudo iniciar la descarga: ${e.localizedMessage ?: "error desconocido"}")
         }
+    }
+
+    /* La primera vez descomprime el motor y busca la última versión de yt-dlp (las redes cambian seguido) */
+    private fun prepareEngine() {
+        if (engineReady) return
+        status("Preparando el descargador… (la primera vez tarda un poco)")
+        YoutubeDL.getInstance().init(applicationContext)
+        FFmpeg.getInstance().init(applicationContext)
+        try {
+            status("Actualizando el motor de descarga…")
+            YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
+            engineReady = true
+        } catch (_: Exception) {
+            // Sin actualización se usa la versión incluida y se reintenta en la próxima descarga
+        }
+    }
+
+    private fun explain(error: String): String {
+        val low = error.lowercase()
+        val reason = when {
+            "private" in low || "login" in low || "cookies" in low || "sign in" in low ->
+                "El sitio pide iniciar sesión o el video es privado."
+            "unsupported url" in low -> "Ese enlace no tiene un video compatible."
+            "no video" in low -> "Esa publicación no tiene video."
+            "unable to download" in low || "resolve" in low -> "No se pudo conectar. Revisá tu conexión y probá de nuevo."
+            else -> "No se pudo descargar."
+        }
+        val detail = error.lines().lastOrNull { it.startsWith("ERROR") } ?: error.take(300)
+        return "$reason\n\nDetalle: $detail"
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 410) {
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) downloadDirectFile()
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) download()
             else toast("Se necesita permiso de almacenamiento para guardar en Descargas en esta versión de Android.")
         }
     }
 
     private fun openPlatform() {
-        val uri = parseHttpUri(linkInput.text.toString().trim()) ?: run {
+        val url = currentUrl() ?: run {
             toast("Ingresá un enlace válido primero.")
             return
         }
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, uri))
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: Exception) {
             toast("No se encontró una aplicación para abrir este enlace.")
         }
+    }
+
+    /* Toma el primer enlace aunque se pegue junto con otro texto */
+    private fun currentUrl(): String? {
+        val found = Regex("https?://\\S+").find(linkInput.text.toString())?.value ?: return null
+        return parseHttpUri(found)?.toString()
     }
 
     private fun parseHttpUri(value: String): Uri? {
@@ -213,12 +234,8 @@ class MainActivity : Activity() {
         } catch (_: Exception) { null }
     }
 
-    private fun isSupportedDirectMedia(uri: Uri): Boolean {
-        val path = (uri.path ?: "").lowercase()
-        return listOf(".mp4", ".webm", ".mp3", ".m4a", ".mov").any { path.endsWith(it) }
-    }
-
     private fun showResult(message: String) { resultText.text = message }
+    private fun status(message: String) = runOnUiThread { showResult(message) }
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     private fun sectionLabel(parent: LinearLayout, label: String) {
